@@ -367,6 +367,27 @@ jobs:
           done
           rm -rf "$tmp"
 
+      # An app with several native C++ libraries (vellum: Skia, Reanimated 4 and Worklets, four ABIs, RelWithDebInfo)
+      # lost its ubuntu-26.04 runner twice inside Build on 2026-11-18 with no compile error: once "lost communication
+      # with the server" after 60 minutes, once a termination signal after 11 minutes, both while Skia linked
+      # beside parallel Reanimated compiles. sigil built in 14 minutes on the same image. Free disk the
+      # build never uses, add swap so a memory peak pages instead of starving the runner, and print headroom before
+      # Build; the Build step prints it every 30 seconds so any further loss names what ran out.
+      - name: Android build headroom
+        if: ${{ inputs.platform == 'android' }}
+        run: |
+          echo "Before:"; df -h / /mnt 2>/dev/null || df -h /; free -m; echo "cpus: $(nproc)"
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift \
+            /usr/local/julia* /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+          swapfile=/mnt/build.swap
+          [ -d /mnt ] || swapfile=/build.swap
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" >/dev/null && sudo swapon "$swapfile"; then
+            echo "Added 8 GiB swap at $swapfile"
+          else
+            echo "::warning::Could not add build swap at $swapfile; the build continues with the image's swap"
+          fi
+          echo "After:"; df -h / /mnt 2>/dev/null || df -h /; free -m; swapon --show
+
       # EXPO_ASC_*: lets eas mint/validate iOS credentials (dist cert check +
       # provisioning profile) NON-interactively via the ASC API key — required
       # for a brand-new app's FIRST iOS build (before this, first builds needed
@@ -388,7 +409,18 @@ jobs:
           EXPO_APPLE_TEAM_TYPE: INDIVIDUAL
           # React Native's supported Maven repository override; checksum checks remain active.
           ENTERPRISE_REPOSITORY: ${{ inputs.maven_mirror && 'https://maven-central.storage-download.googleapis.com/maven2' || '' }}
-        run: eas build --platform "${{ inputs.platform }}" --profile "${{ inputs.profile }}" --local --non-interactive --output "$RUNNER_TEMP/out.${{ inputs.platform == 'ios' && 'ipa' || 'aab' }}"
+        run: |
+          if [ "${{ inputs.platform }}" = "android" ]; then
+            # Headroom while it builds (see Android build headroom): a lost or terminated runner leaves no other trace.
+            ( while sleep 30; do
+                echo "[headroom] $(date -u +%H:%M:%S) $(free -m | awk '/^Mem:/{printf "mem used %s of %s MiB, available %s", $3, $2, $7}'); $(free -m | awk '/^Swap:/{printf "swap used %s of %s MiB", $3, $2}'); $(df -m / | awk 'NR==2{printf "disk / used %s MiB, available %s MiB", $3, $4}')"
+              done ) &
+            sampler=$!
+          fi
+          status=0
+          eas build --platform "${{ inputs.platform }}" --profile "${{ inputs.profile }}" --local --non-interactive --output "$RUNNER_TEMP/out.${{ inputs.platform == 'ios' && 'ipa' || 'aab' }}" || status=$?
+          [ -n "${sampler:-}" ] && kill "$sampler" 2>/dev/null || true
+          exit "$status"
 
       - name: "Milestone: build complete"
         run: '"$ORCHESTRATOR_MILESTONE_EMITTER" build complete'
