@@ -315,10 +315,11 @@ jobs:
         if: ${{ inputs.platform == 'ios' }}
         working-directory: src/${{ inputs.target }}
         run: |
-          RUNTIME="$(xcrun simctl list runtimes --json | jq -r '[.runtimes[] | select(.isAvailable == true and (.identifier | contains("iOS")))] | sort_by(.version | split(".") | map(tonumber)) | last.identifier')"
+          # Xcode 27 adds an iOS 27.2 runtime that supports only the two-display iPhone Duo; skip it.
+          RUNTIME="$(xcrun simctl list runtimes --json | jq -r '[.runtimes[] | select(.isAvailable == true and (.identifier | contains("iOS"))) | select(((.supportedDeviceTypes // []) | length) == 0 or any((.supportedDeviceTypes // [])[]; .productFamily == "iPhone" and (.name | test("Duo") | not)))] | sort_by(.version | split(".") | map(tonumber)) | last.identifier')"
           # Pick only a device type the chosen runtime supports: on the Xcode 27 image the last listed
           # iPhone type can be one the newest runtime rejects ("Incompatible device", booth 2026-12-02).
-          PHONE_TYPE="$(xcrun simctl list runtimes --json | jq -r --arg rt "$RUNTIME" '[.runtimes[] | select(.identifier == $rt) | (.supportedDeviceTypes // [])[] | select(.productFamily == "iPhone")] as $p | ((([$p[] | select(.name == "iPhone 16 Pro" or .name == "iPhone 17 Pro" or .name == "iPhone 17")] | first) // ($p | first)) | .identifier) // empty')"
+          PHONE_TYPE="$(xcrun simctl list runtimes --json | jq -r --arg rt "$RUNTIME" '[.runtimes[] | select(.identifier == $rt) | (.supportedDeviceTypes // [])[] | select(.productFamily == "iPhone" and (.name | test("Duo") | not))] as $p | ((([$p[] | select(.name == "iPhone 16 Pro" or .name == "iPhone 17 Pro" or .name == "iPhone 17")] | first) // ($p | first)) | .identifier) // empty')"
           if [ -z "$PHONE_TYPE" ]; then
             PHONE_TYPE="$(xcrun simctl list devicetypes --json | jq -r '([.devicetypes[] | select(.name == "iPhone 16 Pro")] | first | .identifier) // ([.devicetypes[] | select(.name | startswith("iPhone"))] | last | .identifier)')"
           fi
@@ -666,7 +667,7 @@ jobs:
             echo "No optional tablet flow at $FLOW"
             exit 0
           fi
-          RUNTIME="$(xcrun simctl list runtimes --json | jq -r '[.runtimes[] | select(.isAvailable == true and (.identifier | contains("iOS")))] | sort_by(.version | split(".") | map(tonumber)) | last.identifier')"
+          RUNTIME="$(xcrun simctl list runtimes --json | jq -r '[.runtimes[] | select(.isAvailable == true and (.identifier | contains("iOS"))) | select(((.supportedDeviceTypes // []) | length) == 0 or any((.supportedDeviceTypes // [])[]; .productFamily == "iPad" and (.name | test("Duo") | not)))] | sort_by(.version | split(".") | map(tonumber)) | last.identifier')"
           TABLET_TYPE="$(xcrun simctl list runtimes --json | jq -r --arg rt "$RUNTIME" '[.runtimes[] | select(.identifier == $rt) | (.supportedDeviceTypes // [])[] | select(.productFamily == "iPad")] as $p | ((([$p[] | select(.name == "iPad Pro 11-inch (M4)" or .name == "iPad Pro 11-inch (M5)" or .name == "iPad Air 11-inch (M4)")] | first) // ($p | first)) | .identifier) // empty')"
           if [ -z "$TABLET_TYPE" ]; then
             TABLET_TYPE="$(xcrun simctl list devicetypes --json | jq -r '([.devicetypes[] | select(.name == "iPad Pro 11-inch (M4)")] | first | .identifier) // ([.devicetypes[] | select(.name | startswith("iPad"))] | last | .identifier)')"
