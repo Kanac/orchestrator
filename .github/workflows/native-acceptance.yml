@@ -316,7 +316,12 @@ jobs:
         working-directory: src/${{ inputs.target }}
         run: |
           RUNTIME="$(xcrun simctl list runtimes --json | jq -r '[.runtimes[] | select(.isAvailable == true and (.identifier | contains("iOS")))] | sort_by(.version | split(".") | map(tonumber)) | last.identifier')"
-          PHONE_TYPE="$(xcrun simctl list devicetypes --json | jq -r '([.devicetypes[] | select(.name == "iPhone 16 Pro")] | first | .identifier) // ([.devicetypes[] | select(.name | startswith("iPhone"))] | last | .identifier)')"
+          # Pick only a device type the chosen runtime supports: on the Xcode 27 image the last listed
+          # iPhone type can be one the newest runtime rejects ("Incompatible device", booth 2026-12-02).
+          PHONE_TYPE="$(xcrun simctl list runtimes --json | jq -r --arg rt "$RUNTIME" '[.runtimes[] | select(.identifier == $rt) | (.supportedDeviceTypes // [])[] | select(.productFamily == "iPhone")] as $p | ((([$p[] | select(.name == "iPhone 16 Pro" or .name == "iPhone 17 Pro" or .name == "iPhone 17")] | first) // ($p | first)) | .identifier) // empty')"
+          if [ -z "$PHONE_TYPE" ]; then
+            PHONE_TYPE="$(xcrun simctl list devicetypes --json | jq -r '([.devicetypes[] | select(.name == "iPhone 16 Pro")] | first | .identifier) // ([.devicetypes[] | select(.name | startswith("iPhone"))] | last | .identifier)')"
+          fi
           test -n "$RUNTIME"
           test -n "$PHONE_TYPE"
           PHONE_UDID="$(xcrun simctl create "${{ inputs.target }}-native-phone" "$PHONE_TYPE" "$RUNTIME")"
@@ -662,7 +667,10 @@ jobs:
             exit 0
           fi
           RUNTIME="$(xcrun simctl list runtimes --json | jq -r '[.runtimes[] | select(.isAvailable == true and (.identifier | contains("iOS")))] | sort_by(.version | split(".") | map(tonumber)) | last.identifier')"
-          TABLET_TYPE="$(xcrun simctl list devicetypes --json | jq -r '([.devicetypes[] | select(.name == "iPad Pro 11-inch (M4)")] | first | .identifier) // ([.devicetypes[] | select(.name | startswith("iPad"))] | last | .identifier)')"
+          TABLET_TYPE="$(xcrun simctl list runtimes --json | jq -r --arg rt "$RUNTIME" '[.runtimes[] | select(.identifier == $rt) | (.supportedDeviceTypes // [])[] | select(.productFamily == "iPad")] as $p | ((([$p[] | select(.name == "iPad Pro 11-inch (M4)" or .name == "iPad Pro 11-inch (M5)" or .name == "iPad Air 11-inch (M4)")] | first) // ($p | first)) | .identifier) // empty')"
+          if [ -z "$TABLET_TYPE" ]; then
+            TABLET_TYPE="$(xcrun simctl list devicetypes --json | jq -r '([.devicetypes[] | select(.name == "iPad Pro 11-inch (M4)")] | first | .identifier) // ([.devicetypes[] | select(.name | startswith("iPad"))] | last | .identifier)')"
+          fi
           test -n "$TABLET_TYPE"
           TABLET_UDID="$(xcrun simctl create "${{ inputs.target }}-native-tablet" "$TABLET_TYPE" "$RUNTIME")"
           xcrun simctl boot "$TABLET_UDID"
