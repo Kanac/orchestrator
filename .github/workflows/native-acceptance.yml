@@ -100,7 +100,7 @@ jobs:
         run: |
           set -euo pipefail
           EXPO_MAJOR="$(node -e "$EXPO_MAJOR_JS" "src/${TARGET}/package.json")"
-          XCODE="$(xcodebuild -version | head -1)"
+          XCODE="$(xcodebuild -version | sed -n 1p)"
           XCODE_MAJOR="$(printf '%s' "$XCODE" | sed -E 's/^Xcode ([0-9]+).*/\1/')"
           printf 'IOS_TOOLCHAIN {"expoMajor":%s,"xcode":"%s","iosSdk":"%s"}\n' "$EXPO_MAJOR" "$XCODE" "$(xcrun --sdk iphoneos --show-sdk-version)"
           if [ "$EXPO_MAJOR" -ge "$XCODE_27_MIN_EXPO_MAJOR" ] && [ "$XCODE_MAJOR" -lt 27 ]; then
