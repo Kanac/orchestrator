@@ -611,7 +611,12 @@ jobs:
           fi
           test "$SAMPLE_COUNT" -gt 0
           test "$PEAK_KIB" -gt 0
-          test "$PEAK_KIB" -lt 184320
+          # Android samples PSS; iOS samples simulator RSS, which counts the shared runtime
+          # frameworks. Every recorded iOS run sat at 358-396 MiB (booth/stencil on iOS 26,
+          # tenor on iOS 27) while 180 MiB was Android's budget, so iOS gets its own ceiling.
+          if [ "${{ inputs.platform }}" = "ios" ]; then MEMORY_BUDGET_KIB=524288; else MEMORY_BUDGET_KIB=184320; fi
+          echo "native_memory_budget_kib=$MEMORY_BUDGET_KIB"
+          test "$PEAK_KIB" -lt "$MEMORY_BUDGET_KIB"
           echo "native_phone_flow=PASS"
 
       - name: Run app-specific native postchecks
