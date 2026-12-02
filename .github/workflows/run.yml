@@ -88,6 +88,19 @@ permissions:
   contents: read
   actions: read
 
+# Apple's upload floor follows the iOS SDK: from April 2027 App Store Connect accepts only
+# iOS 27 SDK (Xcode 27) builds (ITMS-90725). `eas build --local` uses the RUNNER's Xcode, so
+# the runner is chosen from the app's Expo major: SDK 58+ pairs with Xcode 27 (Expo's sdk-58
+# image) and its UIKit scene life cycle, which iOS 27 requires of Xcode 27 builds; earlier
+# SDKs stay on Xcode 26 until their next release upgrades them.
+env:
+  XCODE_27_MIN_EXPO_MAJOR: "58"
+  EXPO_MAJOR_JS: >-
+    const p=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));
+    const m=String((p.dependencies||{}).expo||'').match(/(\d+)\./);
+    if(!m){console.error('no expo dependency in '+process.argv[1]);process.exit(1)}
+    process.stdout.write(m[1]);
+
 jobs:
   preflight:
     if: ${{ inputs.preflight_only }}
@@ -105,13 +118,55 @@ jobs:
           fi
           printf 'ORCHESTRATOR_READINESS_ACK {"schemaVersion":1,"dispatchId":"%s","noBuild":true}\n' "$PREFLIGHT_DISPATCH_ID"
 
+  # Reads only the target's package.json (a blob-less clone fetches that one blob) so the
+  # build job can be placed on the matching runner before it starts.
+  runner:
+    if: ${{ !inputs.preflight_only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      label: ${{ steps.pick.outputs.label }}
+    steps:
+      - name: Pick iOS runner
+        id: pick
+        env:
+          TKN: ${{ secrets.SOURCE_PAT }}
+          REPO: ${{ secrets.SOURCE_REPO }}
+          TARGET: ${{ inputs.target }}
+          PLATFORM: ${{ inputs.platform }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            ''|*[!A-Za-z0-9_-]*) echo "invalid target: $TARGET"; exit 1 ;;
+          esac
+          if [ "$PLATFORM" != ios ]; then
+            echo "label=ubuntu-latest" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git clone --depth 1 --filter=blob:none --no-checkout "https://x-access-token:${TKN}@github.com/${REPO}.git" src
+          REF=HEAD
+          if [ -n "$SOURCE_COMMIT" ]; then
+            if ! [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "source_commit must be an immutable 40-character lowercase Git SHA"; exit 1
+            fi
+            git -C src fetch --depth 1 origin "$SOURCE_COMMIT"
+            REF="$SOURCE_COMMIT"
+          fi
+          git -C src show "${REF}:${TARGET}/package.json" > "$RUNNER_TEMP/target-package.json"
+          EXPO_MAJOR="$(node -e "$EXPO_MAJOR_JS" "$RUNNER_TEMP/target-package.json")"
+          if [ "$EXPO_MAJOR" -ge "$XCODE_27_MIN_EXPO_MAJOR" ]; then LABEL=xcode-27; else LABEL=macos-26; fi
+          printf 'IOS_RUNNER {"expoMajor":%s,"label":"%s"}\n' "$EXPO_MAJOR" "$LABEL"
+          echo "label=$LABEL" >> "$GITHUB_OUTPUT"
+
   job:
     if: ${{ !inputs.preflight_only }}
+    needs: runner
     # iOS must build on macOS; Android builds on Linux (faster). Both are free on a public repo.
-    # iOS pins macos-26 (Xcode 26.5 default): Apple's iOS-26-SDK upload gate (live 2026-07-11)
-    # rejects Xcode-16 binaries, and `eas build --local` uses the RUNNER's Xcode (eas.json image
-    # pins don't apply to --local). macos-latest still resolves to macOS 15 / Xcode 16.
-    runs-on: ${{ inputs.platform == 'ios' && 'macos-26' || 'ubuntu-latest' }}
+    # The iOS label comes from the runner job and is limited here to the two supported images:
+    # xcode-27 (Xcode 27.1 default) and macos-26 (Xcode 26.6). macos-latest still resolves to
+    # macOS 26 / Xcode 26, and eas.json image pins don't apply to --local builds.
+    runs-on: ${{ inputs.platform != 'ios' && 'ubuntu-latest' || (needs.runner.outputs.label == 'xcode-27' && 'xcode-27' || 'macos-26') }}
     timeout-minutes: 90
     env:
       MILESTONE_TARGET: ${{ inputs.target }}
@@ -199,6 +254,27 @@ jobs:
         env:
           TARGET: ${{ inputs.target }}
         run: node src/scripts/audit-orchestrator-checkout-scope.mjs "$TARGET"
+
+      # Re-derive the toolchain from the checked-out commit (a push can land between the
+      # runner job and this fetch) and from the Xcode actually selected on this machine.
+      - name: iOS toolchain gate
+        if: ${{ inputs.platform == 'ios' }}
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          EXPO_MAJOR="$(node -e "$EXPO_MAJOR_JS" "src/${TARGET}/package.json")"
+          XCODE="$(xcodebuild -version | sed -n 1p)"
+          XCODE_MAJOR="$(printf '%s' "$XCODE" | sed -E 's/^Xcode ([0-9]+).*/\1/')"
+          IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-version)"
+          printf 'IOS_TOOLCHAIN {"expoMajor":%s,"xcode":"%s","iosSdk":"%s"}\n' "$EXPO_MAJOR" "$XCODE" "$IOS_SDK"
+          if [ "$EXPO_MAJOR" -ge "$XCODE_27_MIN_EXPO_MAJOR" ]; then
+            if [ "$XCODE_MAJOR" -lt 27 ]; then
+              echo "Expo SDK ${EXPO_MAJOR} must build with Xcode 27+ (iOS 27 SDK upload floor, April 2027); this runner has ${XCODE}"; exit 1
+            fi
+          elif [ "$XCODE_MAJOR" -ge 27 ]; then
+            echo "Expo SDK ${EXPO_MAJOR} stays on Xcode 26: Xcode 27 builds need the UIKit scene life cycle to launch on iOS 27. Upgrade the app to SDK ${XCODE_27_MIN_EXPO_MAJOR}."; exit 1
+          fi
 
       - name: "Milestone: checkout complete"
         run: '"$ORCHESTRATOR_MILESTONE_EMITTER" checkout complete'
