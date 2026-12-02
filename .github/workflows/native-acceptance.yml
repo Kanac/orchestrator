@@ -32,9 +32,49 @@ concurrency:
 permissions:
   contents: read
 
+# Same runner rule as run.yml: Expo SDK 58+ builds and runs on Xcode 27 (iOS 27 simulator),
+# earlier SDKs on Xcode 26. See run.yml for why.
+env:
+  XCODE_27_MIN_EXPO_MAJOR: "58"
+  EXPO_MAJOR_JS: >-
+    const p=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));
+    const m=String((p.dependencies||{}).expo||'').match(/(\d+)\./);
+    if(!m){console.error('no expo dependency in '+process.argv[1]);process.exit(1)}
+    process.stdout.write(m[1]);
+
 jobs:
+  runner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      label: ${{ steps.pick.outputs.label }}
+    steps:
+      - name: Pick iOS runner
+        id: pick
+        env:
+          TKN: ${{ secrets.SOURCE_PAT }}
+          REPO: ${{ secrets.SOURCE_REPO }}
+          TARGET: ${{ inputs.target }}
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            ''|*[!A-Za-z0-9_-]*) echo "invalid target: $TARGET"; exit 1 ;;
+          esac
+          if [ "$PLATFORM" != ios ]; then
+            echo "label=ubuntu-latest" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git clone --depth 1 --filter=blob:none --no-checkout "https://x-access-token:${TKN}@github.com/${REPO}.git" src
+          git -C src show "HEAD:${TARGET}/package.json" > "$RUNNER_TEMP/target-package.json"
+          EXPO_MAJOR="$(node -e "$EXPO_MAJOR_JS" "$RUNNER_TEMP/target-package.json")"
+          if [ "$EXPO_MAJOR" -ge "$XCODE_27_MIN_EXPO_MAJOR" ]; then LABEL=xcode-27; else LABEL=macos-26; fi
+          printf 'IOS_RUNNER {"expoMajor":%s,"label":"%s"}\n' "$EXPO_MAJOR" "$LABEL"
+          echo "label=$LABEL" >> "$GITHUB_OUTPUT"
+
   job:
-    runs-on: ${{ inputs.platform == 'ios' && 'macos-26' || 'ubuntu-latest' }}
+    needs: runner
+    runs-on: ${{ inputs.platform != 'ios' && 'ubuntu-latest' || (needs.runner.outputs.label == 'xcode-27' && 'xcode-27' || 'macos-26') }}
     timeout-minutes: 90
     env:
       EXPO_NO_TELEMETRY: "1"
@@ -52,6 +92,23 @@ jobs:
         run: |
           git clone --depth 1 "https://x-access-token:${TKN}@github.com/${REPO}.git" src
           echo "source_sha=$(git -C src rev-parse HEAD)"
+
+      - name: iOS toolchain gate
+        if: ${{ inputs.platform == 'ios' }}
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          EXPO_MAJOR="$(node -e "$EXPO_MAJOR_JS" "src/${TARGET}/package.json")"
+          XCODE="$(xcodebuild -version | head -1)"
+          XCODE_MAJOR="$(printf '%s' "$XCODE" | sed -E 's/^Xcode ([0-9]+).*/\1/')"
+          printf 'IOS_TOOLCHAIN {"expoMajor":%s,"xcode":"%s","iosSdk":"%s"}\n' "$EXPO_MAJOR" "$XCODE" "$(xcrun --sdk iphoneos --show-sdk-version)"
+          if [ "$EXPO_MAJOR" -ge "$XCODE_27_MIN_EXPO_MAJOR" ] && [ "$XCODE_MAJOR" -lt 27 ]; then
+            echo "Expo SDK ${EXPO_MAJOR} must run on Xcode 27+; this runner has ${XCODE}"; exit 1
+          fi
+          if [ "$EXPO_MAJOR" -lt "$XCODE_27_MIN_EXPO_MAJOR" ] && [ "$XCODE_MAJOR" -ge 27 ]; then
+            echo "Expo SDK ${EXPO_MAJOR} stays on Xcode 26 until it upgrades to SDK ${XCODE_27_MIN_EXPO_MAJOR}"; exit 1
+          fi
 
       - name: Install JavaScript dependencies
         working-directory: src/${{ inputs.target }}
