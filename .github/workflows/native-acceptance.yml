@@ -36,6 +36,8 @@ permissions:
 # earlier SDKs on Xcode 26. See run.yml for why.
 env:
   XCODE_27_MIN_EXPO_MAJOR: "58"
+  # Android builds below this Expo major use the image's JDK 17 (see the Android JDK step and run.yml).
+  DEFAULT_JDK_MIN_EXPO_MAJOR: "58"
   EXPO_MAJOR_JS: >-
     const p=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));
     const m=String((p.dependencies||{}).expo||'').match(/(\d+)\./);
@@ -92,6 +94,28 @@ jobs:
         run: |
           git clone --depth 1 "https://x-access-token:${TKN}@github.com/${REPO}.git" src
           echo "source_sha=$(git -C src rev-parse HEAD)"
+
+      # Same JDK rule as run.yml (a4713e0): ubuntu-26.04 defaults to JDK 25, under which an Expo SDK 57 app fails
+      # :app:configureCMakeRelWithDebInfo with only "WARNING: A restricted method in java.lang.System has been
+      # called" (hauler, run 47789090998, 2026-12-07). Earlier SDKs build on the image's JDK 17.
+      - name: Android JDK
+        if: ${{ inputs.platform == 'android' }}
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          EXPO_MAJOR="$(node -e "$EXPO_MAJOR_JS" "src/${TARGET}/package.json")"
+          JDK="${JAVA_HOME:-}"
+          if [ "$EXPO_MAJOR" -lt "$DEFAULT_JDK_MIN_EXPO_MAJOR" ]; then
+            if [ -z "${JAVA_HOME_17_X64:-}" ] || [ ! -x "${JAVA_HOME_17_X64}/bin/java" ]; then
+              echo "Expo SDK ${EXPO_MAJOR} needs JDK 17 for Android, and this image has no JAVA_HOME_17_X64"; exit 1
+            fi
+            JDK="${JAVA_HOME_17_X64}"
+            echo "JAVA_HOME=${JDK}" >> "$GITHUB_ENV"
+            echo "${JDK}/bin" >> "$GITHUB_PATH"
+          fi
+          printf 'ANDROID_JDK {"expoMajor":%s,"javaHome":"%s"}\n' "$EXPO_MAJOR" "$JDK"
+          if [ -n "$JDK" ]; then "${JDK}/bin/java" -version; fi
 
       - name: iOS toolchain gate
         if: ${{ inputs.platform == 'ios' }}
