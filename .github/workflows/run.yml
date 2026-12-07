@@ -95,6 +95,8 @@ permissions:
 # SDKs stay on Xcode 26 until their next release upgrades them.
 env:
   XCODE_27_MIN_EXPO_MAJOR: "58"
+  # Android builds below this Expo major use the image's JDK 17 (see the Android JDK step).
+  DEFAULT_JDK_MIN_EXPO_MAJOR: "58"
   EXPO_MAJOR_JS: >-
     const p=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));
     const m=String((p.dependencies||{}).expo||'').match(/(\d+)\./);
@@ -463,6 +465,29 @@ jobs:
             echo "::warning::Could not add build swap at $swapfile; the build continues with the image's swap"
           fi
           echo "After:"; df -h / /mnt 2>/dev/null || df -h /; free -m; swapon --show
+
+      # GitHub's ubuntu-26.04 image defaults to JDK 25; ubuntu-24.04 defaulted to JDK 17. Under JDK 24+ an Expo SDK 57
+      # (React Native 0.86) app fails :app:configureCMakeRelWithDebInfo with only "WARNING: A restricted method in
+      # java.lang.System has been called" (apron, run 47774913567, 2026-12-07); SDK 58+ apps build on the default.
+      # Earlier SDKs build on the image's JDK 17, as they did on ubuntu-24.04 until September 2026.
+      - name: Android JDK
+        if: ${{ inputs.platform == 'android' }}
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          EXPO_MAJOR="$(node -e "$EXPO_MAJOR_JS" "src/${TARGET}/package.json")"
+          JDK="${JAVA_HOME:-}"
+          if [ "$EXPO_MAJOR" -lt "$DEFAULT_JDK_MIN_EXPO_MAJOR" ]; then
+            if [ -z "${JAVA_HOME_17_X64:-}" ] || [ ! -x "${JAVA_HOME_17_X64}/bin/java" ]; then
+              echo "Expo SDK ${EXPO_MAJOR} needs JDK 17 for Android, and this image has no JAVA_HOME_17_X64"; exit 1
+            fi
+            JDK="${JAVA_HOME_17_X64}"
+            echo "JAVA_HOME=${JDK}" >> "$GITHUB_ENV"
+            echo "${JDK}/bin" >> "$GITHUB_PATH"
+          fi
+          printf 'ANDROID_JDK {"expoMajor":%s,"javaHome":"%s"}\n' "$EXPO_MAJOR" "$JDK"
+          if [ -n "$JDK" ]; then "${JDK}/bin/java" -version; fi
 
       # EXPO_ASC_*: lets eas mint/validate iOS credentials (dist cert check +
       # provisioning profile) NON-interactively via the ASC API key — required
