@@ -1,0 +1,114 @@
+name: windows-package
+run-name: windows-package ${{ inputs.target }} ${{ inputs.ticket }}
+
+# Builds, installs, starts and checks a Windows package from the private source tree, then discards it.
+# Nothing readable leaves the runner: the one artifact is encrypted for a key that only the person who
+# started the run holds, and it is deleted after a day. No Store credentials are used here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "target"
+        required: true
+        type: string
+      source_commit:
+        description: "40-character source commit"
+        required: true
+        type: string
+      ticket:
+        description: "unique ticket of this run"
+        required: true
+        type: string
+      kit:
+        description: "run the Windows App Certification Kit"
+        required: false
+        default: false
+        type: boolean
+      deliver:
+        description: "what the encrypted artifact holds"
+        required: false
+        default: report
+        type: choice
+        options: [report, package]
+      recipient:
+        description: "public key (base64 DER) the artifact is encrypted for"
+        required: true
+        type: string
+
+concurrency:
+  group: windows-package-${{ inputs.target }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # The version the program was tested with; change it only together with a new round of tests.
+  WEBVIEW2_VERSION: "1.0.2365.46"
+
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ inputs.target }}
+      COMMIT: ${{ inputs.source_commit }}
+    steps:
+      - name: Fetch
+        env:
+          TKN: ${{ secrets.SOURCE_PAT }}
+          REPO: ${{ secrets.SOURCE_REPO }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in ''|*[!A-Za-z0-9_-]*) echo "invalid target"; exit 1 ;; esac
+          case "$COMMIT" in *[!0-9a-f]*) echo "invalid commit"; exit 1 ;; esac
+          [ "${#COMMIT}" -eq 40 ] || { echo "invalid commit"; exit 1; }
+          git init -q src && cd src
+          git config core.autocrlf false
+          git config core.longpaths true
+          git remote add origin "https://x-access-token:${TKN}@github.com/${REPO}.git"
+          git sparse-checkout set --cone scripts config "$TARGET"
+          git fetch -q --depth 1 --filter=blob:none origin "$COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          git remote set-url origin https://github.invalid/source.git
+          echo "source_sha=$(git rev-parse HEAD)"
+
+      - name: Install JavaScript dependencies
+        run: |
+          cd "src/$TARGET"
+          npm ci --no-audit --no-fund --ignore-scripts > "$RUNNER_TEMP/npm.log" 2>&1 || { tail -n 20 "$RUNNER_TEMP/npm.log"; exit 1; }
+
+      - name: WebView2 SDK
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/webview2.zip" "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/${WEBVIEW2_VERSION}"
+          mkdir -p "$RUNNER_TEMP/webview2" "$RUNNER_TEMP/webview2-files"
+          7z x -y -o"$RUNNER_TEMP/webview2" "$RUNNER_TEMP/webview2.zip" > /dev/null
+          LIB="$RUNNER_TEMP/webview2/lib/net462"; [ -d "$LIB" ] || LIB="$RUNNER_TEMP/webview2/lib/net45"
+          cp "$LIB/Microsoft.Web.WebView2.Core.dll" "$LIB/Microsoft.Web.WebView2.WinForms.dll" "$RUNNER_TEMP/webview2/runtimes/win-x64/native/WebView2Loader.dll" "$RUNNER_TEMP/webview2-files/"
+          echo "WEBVIEW2_DIR=$(cygpath -w "$RUNNER_TEMP/webview2-files")" >> "$GITHUB_ENV"
+
+      - name: Build and check
+        env:
+          KIT: ${{ inputs.kit && '--kit' || '' }}
+        run: node src/scripts/windows-shell/pack.mjs "$TARGET" --work "$(cygpath -w "$RUNNER_TEMP/work")" $KIT
+
+      - name: Seal
+        if: ${{ !cancelled() }}
+        env:
+          RECIPIENT: ${{ inputs.recipient }}
+          WHAT: ${{ inputs.deliver }}
+        run: node src/scripts/windows-shell/package.mjs --seal "$(cygpath -w "$RUNNER_TEMP/work")" "$(cygpath -w "$RUNNER_TEMP/sealed.bin")" "$WHAT"
+
+      - name: Hand over
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sealed
+          path: ${{ runner.temp }}/sealed.bin
+          if-no-files-found: error
+          retention-days: 1
