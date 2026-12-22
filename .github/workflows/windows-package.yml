@@ -31,6 +31,11 @@ on:
         default: report
         type: choice
         options: [report, package]
+      use:
+        description: "address of the app's pages: also use the installed test package on this desktop"
+        required: false
+        default: ""
+        type: string
       recipient:
         description: "public key (base64 DER) the artifact is encrypted for"
         required: true
@@ -97,12 +102,28 @@ jobs:
           KIT: ${{ inputs.kit && '--kit' || '' }}
         run: node src/scripts/windows-shell/pack.mjs "$TARGET" --work "$(cygpath -w "$RUNNER_TEMP/work")" $KIT
 
+      - name: Use it
+        if: ${{ !cancelled() && inputs.use != '' }}
+        env:
+          ADDRESS: ${{ inputs.use }}
+        run: |
+          set -uo pipefail
+          case "$ADDRESS" in https://*) ;; *) echo "invalid address"; exit 1 ;; esac
+          powershell -NoProfile -Command "New-Item -Force -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' | Out-Null; Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name AllowDevelopmentWithoutDevLicense -Value 1 -Type DWord"
+          bad=0
+          timeout 900 node src/scripts/windows-shell/check/installed.mjs --now --no-camera || bad=1
+          for mode in "" --pro; do
+            echo "-- ${mode:-free}"
+            timeout 900 node "src/$TARGET/scripts/use-shell.mjs" --now $mode --url "$ADDRESS" || bad=1
+          done
+          exit $bad
+
       - name: Seal
         if: ${{ !cancelled() }}
         env:
           RECIPIENT: ${{ inputs.recipient }}
           WHAT: ${{ inputs.deliver }}
-        run: node src/scripts/windows-shell/package.mjs --seal "$(cygpath -w "$RUNNER_TEMP/work")" "$(cygpath -w "$RUNNER_TEMP/sealed.bin")" "$WHAT"
+        run: node src/scripts/windows-shell/package.mjs --seal "$(cygpath -w "$RUNNER_TEMP/work")" "$(cygpath -w "$RUNNER_TEMP/sealed.bin")" "$WHAT" "src/$TARGET/.scratch/qa"
 
       - name: Hand over
         if: ${{ !cancelled() }}
