@@ -3,7 +3,7 @@
 # every fleet app renders the privacy link in its paywall. When GitHub Pages stopped serving them
 # on 2026-08-08 (a lapsed Pro plan on private repos), Apple's automated sweep rejected three apps
 # under Guideline 1.5 within hours and Google flagged a live app's privacy policy — the stores were
-# the monitoring. A red run here (GitHub emails the owner on failure) means: fix the hosting
+# the monitoring. A red run here (printed at each fleet push; no email goes out) means: fix the hosting
 # (Kanac/syanac-legal + Kanac/syanac must serve — private repos need a paid plan, public always
 # serve; a plan change alone does NOT redeploy, POST /pages/builds does) BEFORE a store notices.
 name: url-health
