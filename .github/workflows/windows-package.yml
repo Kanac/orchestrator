@@ -121,6 +121,7 @@ jobs:
             timeout 1800 node "src/$TARGET/scripts/use.mjs" --shell --now --url "$ADDRESS" || bad=1
             for mode in "" --pro; do timeout 600 node "src/$TARGET/scripts/walk.mjs" --shell --now $mode --url "$ADDRESS" || bad=1; done
           fi
+          if [ -f "src/$TARGET/scripts/walk-shell.mjs" ]; then timeout 1800 node "src/$TARGET/scripts/walk-shell.mjs" --export --now || bad=1; fi
           exit $bad
 
       - name: Seal
