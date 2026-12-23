@@ -69,6 +69,8 @@ jobs:
         run: |
           cd /c/dev/*/"$TARGET"
           npm ci --no-audit --no-fund --ignore-scripts > "$RUNNER_TEMP/npm.log" 2>&1 || { tail -n 20 "$RUNNER_TEMP/npm.log"; exit 1; }
+          # Only the target's own step, never a package's: it copies files a web build needs.
+          npm run --silent postinstall --if-present
 
       - name: Run
         run: |
