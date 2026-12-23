@@ -24,6 +24,12 @@ on:
         required: false
         default: ""
         type: string
+      android_api:
+        description: "Android version (API level) of the phone"
+        required: false
+        default: "34"
+        type: choice
+        options: ["34", "35", "36"]
 
 concurrency:
   group: native-acceptance-${{ inputs.target }}-${{ inputs.platform }}
@@ -409,6 +415,8 @@ jobs:
       - name: Boot Android phone and seed Photos and Files
         if: ${{ inputs.platform == 'android' }}
         working-directory: src/${{ inputs.target }}
+        env:
+          ANDROID_API: ${{ inputs.android_api || '34' }}
         run: |
           SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           # Keep avdmanager and emulator on one explicit ephemeral home. Public
@@ -429,10 +437,10 @@ jobs:
           echo "sdkmanager=$SDKMANAGER"
           echo "avdmanager=$AVDMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platform-tools" "emulator" "platforms;android-34" "system-images;android-34;google_apis;x86_64"
+          "$SDKMANAGER" "platform-tools" "emulator" "platforms;android-$ANDROID_API" "system-images;android-$ANDROID_API;google_apis;x86_64"
           test -x "$SDK_ROOT/platform-tools/adb"
           test -x "$SDK_ROOT/emulator/emulator"
-          echo no | "$AVDMANAGER" create avd --force --name native-acceptance --package "system-images;android-34;google_apis;x86_64" --device "pixel_6" --path "$ANDROID_AVD_HOME/native-acceptance.avd"
+          echo no | "$AVDMANAGER" create avd --force --name native-acceptance --package "system-images;android-$ANDROID_API;google_apis;x86_64" --device "pixel_6" --path "$ANDROID_AVD_HOME/native-acceptance.avd"
           test -f "$ANDROID_AVD_HOME/native-acceptance.ini"
           test -d "$ANDROID_AVD_HOME/native-acceptance.avd"
           "$SDK_ROOT/emulator/emulator" -list-avds
