@@ -60,7 +60,8 @@ jobs:
           git config core.autocrlf false
           git config core.longpaths true
           git remote add origin "https://x-access-token:${TKN}@github.com/${REPO}.git"
-          git sparse-checkout set --cone scripts config "$TARGET"
+          # docs/plans: a target's own tests can compare its data with the plan it was made from.
+          git sparse-checkout set --cone scripts config docs/plans "$TARGET"
           git fetch -q --depth 1 --filter=blob:none origin "$COMMIT"
           git checkout -q --detach FETCH_HEAD
           git remote set-url origin https://github.invalid/source.git
