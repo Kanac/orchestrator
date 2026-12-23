@@ -1,0 +1,92 @@
+name: app-check
+run-name: app-check ${{ inputs.target }} ${{ inputs.ticket }}
+
+# Runs one npm script of an app from the private source tree on a Windows desktop runner, then discards the tree.
+# The script's own output never reaches this public log: it comes back inside the one artifact, which is encrypted for a key
+# that only the person who started the run holds, and is deleted after a day. No Store, signing or provider credentials here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "target"
+        required: true
+        type: string
+      source_commit:
+        description: "40-character source commit"
+        required: true
+        type: string
+      ticket:
+        description: "unique ticket of this run"
+        required: true
+        type: string
+      script:
+        description: "name of the npm script"
+        required: true
+        type: string
+      recipient:
+        description: "public key (base64 DER) the artifact is encrypted for"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ inputs.target }}
+      COMMIT: ${{ inputs.source_commit }}
+      SCRIPT: ${{ inputs.script }}
+    steps:
+      - name: Fetch
+        env:
+          TKN: ${{ secrets.SOURCE_PAT }}
+          REPO: ${{ secrets.SOURCE_REPO }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in ''|*[!A-Za-z0-9_-]*) echo "invalid target"; exit 1 ;; esac
+          case "$SCRIPT" in ''|*[!A-Za-z0-9:_-]*) echo "invalid script"; exit 1 ;; esac
+          case "$COMMIT" in *[!0-9a-f]*) echo "invalid commit"; exit 1 ;; esac
+          [ "${#COMMIT}" -eq 40 ] || { echo "invalid commit"; exit 1; }
+          # The folder has the source's own name, so a build made here says the path it is used at later.
+          SRC="/c/dev/$(basename "$REPO" .git)"
+          mkdir -p "$SRC" && cd "$SRC" && git init -q .
+          git config core.autocrlf false
+          git config core.longpaths true
+          git remote add origin "https://x-access-token:${TKN}@github.com/${REPO}.git"
+          git sparse-checkout set --cone scripts config "$TARGET"
+          git fetch -q --depth 1 --filter=blob:none origin "$COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          git remote set-url origin https://github.invalid/source.git
+
+      - name: Install JavaScript dependencies
+        run: |
+          cd /c/dev/*/"$TARGET"
+          npm ci --no-audit --no-fund --ignore-scripts > "$RUNNER_TEMP/npm.log" 2>&1 || { tail -n 20 "$RUNNER_TEMP/npm.log"; exit 1; }
+
+      - name: Run
+        run: |
+          cd /c/dev/*/"$TARGET"
+          mkdir -p .scratch
+          npm run --silent "$SCRIPT" > .scratch/output.log 2>&1 || { code=$?; echo "exit $code"; exit "$code"; }
+
+      - name: Seal
+        if: ${{ !cancelled() }}
+        env:
+          RECIPIENT: ${{ inputs.recipient }}
+        run: cd /c/dev/*/ && node scripts/app-check.mjs --seal "$TARGET" "$(cygpath -w "$RUNNER_TEMP/sealed.bin")"
+
+      - name: Hand over
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sealed
+          path: ${{ runner.temp }}/sealed.bin
+          if-no-files-found: error
+          retention-days: 1
