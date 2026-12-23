@@ -74,7 +74,14 @@ jobs:
         run: |
           cd /c/dev/*/"$TARGET"
           mkdir -p .scratch
-          npm run --silent "$SCRIPT" > .scratch/output.log 2>&1 || { code=$?; echo "exit $code"; exit "$code"; }
+          # The walk of a hosted build runs also for a target without its own line for it.
+          own=$(node -p 'Boolean(require("./package.json").scripts?.[process.env.SCRIPT])')
+          case "$own:$SCRIPT" in
+            false:windows) set -- node ../scripts/windows-walk.mjs "$TARGET" --build ;;
+            false:windows:live) set -- node ../scripts/windows-walk.mjs "$TARGET" --live ;;
+            *) set -- npm run --silent "$SCRIPT" ;;
+          esac
+          "$@" > .scratch/output.log 2>&1 || { code=$?; echo "exit $code"; exit "$code"; }
 
       - name: Seal
         if: ${{ !cancelled() }}
