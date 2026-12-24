@@ -711,7 +711,12 @@ jobs:
           for FLOW in .maestro/keyboard-*.yaml; do
             [ -f "$FLOW" ] || continue
             adb logcat -b crash -c || true
-            "$HOME/.maestro/bin/maestro" --device="$DEVICE_ID" test "$FLOW" || { STATUS=1; echo "=== Android crash log ==="; adb logcat -b crash -d -v threadtime | tail -200 || true; }
+            "$HOME/.maestro/bin/maestro" --device="$DEVICE_ID" test "$FLOW" || {
+              STATUS=1; echo "=== Android crash log ==="; adb logcat -b crash -d -v threadtime | tail -200 || true
+              echo "=== On the screen: bounds, app, id, text ==="
+              adb shell uiautomator dump /sdcard/keyboard.xml >/dev/null 2>&1 || true
+              adb exec-out cat /sdcard/keyboard.xml | sed 's/<node /\n/g' | sed -nE 's/.*text="([^"]*)" resource-id="([^"]*)".*package="([^"]*)".*bounds="([^"]*)".*/\4 \3 \2 \1/p' | grep -E ' [^ ]+ .*[^ ]' | head -120 || true
+            }
             measure "$(basename "$FLOW" .yaml)"
           done
           exit "$STATUS"
