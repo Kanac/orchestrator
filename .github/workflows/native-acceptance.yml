@@ -627,6 +627,13 @@ jobs:
           echo "=== top native process-memory samples ==="
           sort -t $'\t' -k3,3nr "$MEMORY_TRACE" | head -10 || true
           if [ "$FLOW_STATUS" -ne 0 ]; then
+            # Read first: Maestro writes a line for every view it skips, which pushes the crash out of the log below.
+            if [ "${{ inputs.platform }}" = "android" ]; then
+              echo "=== Android crash log ==="
+              adb logcat -b crash -d -v threadtime | tail -200 || true
+              echo "=== Android app and activity log ==="
+              adb logcat -b main,system -d -v threadtime -s ReactNativeJS:V ReactNative:V AndroidRuntime:E ActivityTaskManager:I DEBUG:F | tail -120 || true
+            fi
             echo "=== native failure hierarchy ==="
             "$HOME/.maestro/bin/maestro" --device="$DEVICE_ID" hierarchy || true
             if [ "${{ inputs.platform }}" = "ios" ]; then
@@ -703,7 +710,8 @@ jobs:
           STATUS=0
           for FLOW in .maestro/keyboard-*.yaml; do
             [ -f "$FLOW" ] || continue
-            "$HOME/.maestro/bin/maestro" --device="$DEVICE_ID" test "$FLOW" || STATUS=1
+            adb logcat -b crash -c || true
+            "$HOME/.maestro/bin/maestro" --device="$DEVICE_ID" test "$FLOW" || { STATUS=1; echo "=== Android crash log ==="; adb logcat -b crash -d -v threadtime | tail -200 || true; }
             measure "$(basename "$FLOW" .yaml)"
           done
           exit "$STATUS"
