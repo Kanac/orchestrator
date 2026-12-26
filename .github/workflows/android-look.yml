@@ -190,6 +190,8 @@ jobs:
           echo "phone ready after $SECONDS s"
 
       - name: Look
+        env:
+          LOOK_RAW: "1"
         run: |
           set -uo pipefail
           cd src
