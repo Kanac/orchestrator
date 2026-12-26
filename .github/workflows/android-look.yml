@@ -171,7 +171,7 @@ jobs:
           sed -i -E '/^(hw\.lcd\.|skin\.|hw\.ramSize|hw\.cpu\.ncore|disk\.dataPartition\.size|hw\.keyboard)/d' "$AVD/config.ini"
           printf '%s\n' hw.lcd.width=1080 hw.lcd.height=2410 hw.lcd.density=420 skin.name=1080x2410 skin.path=1080x2410 hw.ramSize=4096 hw.cpu.ncore=4 disk.dataPartition.size=6G hw.keyboard=no >> "$AVD/config.ini"
           sudo chmod 666 /dev/kvm || true
-          nohup emulator -avd look -no-window -noaudio -no-boot-anim -no-snapshot -wipe-data -change-locale en-CA -camera-front emulated -camera-back emulated -gpu swiftshader -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          nohup emulator -avd look -no-window -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-front emulated -camera-back emulated -gpu swiftshader -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
           PHONE=$!
           ready=0
           for _ in $(seq 1 150); do
