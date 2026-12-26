@@ -102,7 +102,7 @@ jobs:
         env:
           PLAY: ${{ secrets.GOOGLE_PLAY_SA }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           mkdir -p "$ANDROID_AVD_HOME" "$APKS" "$LOOK_TOOLS"
           SDKMANAGER="$(find "$SDK/cmdline-tools" -type f -name sdkmanager -perm -111 | sort | tail -1)"
           image() {
@@ -138,7 +138,7 @@ jobs:
           CCACHE_NOHASHDIR: "1"
           CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           cd "src/$TARGET"
           MAJOR="$(node -p '/(\d+)\./.exec(require("./package.json").dependencies.expo)[1]')"
           if [ "$MAJOR" -lt "$DEFAULT_JDK_MIN_EXPO_MAJOR" ]; then export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH"; fi
@@ -155,7 +155,7 @@ jobs:
       # gestures, a camera hole in the bar at the top, animations as they come.
       - name: Start the phone
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           AVDMANAGER="$(find "$SDK/cmdline-tools" -type f -name avdmanager -perm -111 | sort | tail -1)"
           AVD="$ANDROID_AVD_HOME/look.avd"
           echo no | "$AVDMANAGER" create avd --force --name look --package "system-images;android-$API;google_apis;x86_64" --device pixel_6 --path "$AVD" >> "$LOG" 2>&1 || { echo "no phone could be made"; exit 1; }
@@ -193,7 +193,7 @@ jobs:
         env:
           LOOK_RAW: "1"
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           cd src
           timeout 1500 node scripts/android-look.mjs --walk "$TARGET" "$APKS" > "$RUNNER_TEMP/walk.log" 2>&1
           code=$?
