@@ -38,7 +38,7 @@ on:
       api:
         description: "Android version of the phone, as the SDK names it"
         required: false
-        default: "37.0"
+        default: "37.2"
         type: string
       phone:
         description: "settings of the phone for the whole walk, such as font_scale=1.15 bold=1"
