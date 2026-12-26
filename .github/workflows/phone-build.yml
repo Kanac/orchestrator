@@ -1,0 +1,177 @@
+name: phone-build
+run-name: phone-build ${{ inputs.target }} ${{ inputs.ticket }}
+
+# Builds one app of the private source tree for a real Android phone and for the emulator's processor in one file, opens it on an
+# Android phone here, and hands it over. Signing for the real phone happens elsewhere: this runner has only a key it makes for itself.
+# This log is public: it says pass or fail and times, nothing else. The app, the pictures and every tool's output come back inside the
+# one artifact, which is encrypted for a key that only the person who started the run holds, and is deleted after a day.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "target"
+        required: true
+        type: string
+      source_commit:
+        description: "40-character source commit"
+        required: true
+        type: string
+      ticket:
+        description: "unique ticket of this run"
+        required: true
+        type: string
+      recipient:
+        description: "public key (base64 DER) the artifact is encrypted for"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  # Builds below this Expo major use the image's JDK 17 (see run.yml).
+  DEFAULT_JDK_MIN_EXPO_MAJOR: "58"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    env:
+      TARGET: ${{ inputs.target }}
+      COMMIT: ${{ inputs.source_commit }}
+      API: "36"
+      EXPO_NO_TELEMETRY: "1"
+    steps:
+      - name: Fetch
+        env:
+          TKN: ${{ secrets.SOURCE_PAT }}
+          REPO: ${{ secrets.SOURCE_REPO }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in ''|*[!A-Za-z0-9_-]*) echo "invalid target"; exit 1 ;; esac
+          case "$COMMIT" in *[!0-9a-f]*) echo "invalid commit"; exit 1 ;; esac
+          [ "${#COMMIT}" -eq 40 ] || { echo "invalid commit"; exit 1; }
+          mkdir src && cd src && git init -q .
+          git remote add origin "https://x-access-token:${TKN}@github.com/${REPO}.git"
+          git sparse-checkout set --cone scripts config "$TARGET"
+          git fetch -q --depth 1 --filter=blob:none origin "$COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          git remote set-url origin https://github.invalid/source.git
+          OUT="$PWD/$TARGET/.scratch/phone-build"
+          mkdir -p "$OUT"
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          { echo "OUT=$OUT"; echo "LOG=$OUT/runner.log"; echo "SDK=$SDK"; echo "ANDROID_SDK_ROOT=$SDK"
+            echo "ANDROID_USER_HOME=$RUNNER_TEMP/android-user"; echo "ANDROID_AVD_HOME=$RUNNER_TEMP/android-user/avd"; } >> "$GITHUB_ENV"
+          { echo "$SDK/platform-tools"; echo "$SDK/emulator"; } >> "$GITHUB_PATH"
+
+      # Only public packages go into the cache (this repository's caches can be read by others): what Gradle and npm download, and
+      # compiled files of the native code of npm packages. Never the target's own build output.
+      - name: Cache of public packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            ~/.npm
+            ~/.ccache
+          key: phone-${{ hashFiles(format('src/{0}/package-lock.json', inputs.target)) }}
+          restore-keys: |
+            phone-
+            look-
+
+      - name: Build
+        env:
+          GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=2g -Dorg.gradle.workers.max=4 -Dorg.gradle.daemon=false
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CCACHE_DIR: /home/runner/.ccache
+          CCACHE_MAXSIZE: 1500M
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "1"
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+        run: |
+          set +e -uo pipefail
+          mkdir -p "$ANDROID_AVD_HOME"
+          sudo apt-get -qq update > /dev/null 2>&1; sudo apt-get -qq install -y ccache > /dev/null 2>&1
+          SDKMANAGER="$(find "$SDK/cmdline-tools" -type f -name sdkmanager -perm -111 | sort | tail -1)"
+          (yes | "$SDKMANAGER" --licenses > /dev/null 2>&1; "$SDKMANAGER" platform-tools emulator "system-images;android-$API;google_apis;x86_64" > "$RUNNER_TEMP/image.log" 2>&1) &
+          IMAGE=$!
+          cd "src/$TARGET"
+          MAJOR="$(node -p '/(\d+)\./.exec(require("./package.json").dependencies.expo)[1]')"
+          if [ "$MAJOR" -lt "$DEFAULT_JDK_MIN_EXPO_MAJOR" ]; then export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH"; fi
+          npm ci --no-audit --no-fund >> "$LOG" 2>&1 || { echo "npm ci failed"; exit 1; }
+          npx expo prebuild --platform android --no-install --clean >> "$LOG" 2>&1 || { echo "prebuild failed"; exit 1; }
+          (cd android && ./gradlew :app:assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64) > "$OUT/build.log" 2>&1 || { echo "build failed after $SECONDS s"; exit 1; }
+          rm -f "$OUT/build.log"
+          cp android/app/build/outputs/apk/release/app-release.apk "$OUT/built.apk"
+          echo "built after $SECONDS s"
+          wait "$IMAGE" || { tail -20 "$RUNNER_TEMP/image.log" >> "$LOG"; echo "no phone image"; exit 1; }
+
+      # The signer is the one that signs for the real phone, here with a key made for this run; Google's own tool says whether it is right.
+      - name: Sign for this run
+        run: |
+          set +e -uo pipefail
+          TOOLS="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
+          node src/scripts/phone-build.mjs --sign-for-this-run "$OUT/built.apk" "$RUNNER_TEMP/app.apk" >> "$LOG" 2>&1 || { echo "not signed"; exit 1; }
+          { echo "== apksigner"; "$TOOLS/apksigner" verify --verbose --print-certs "$RUNNER_TEMP/app.apk"; } >> "$LOG" 2>&1 || { echo "apksigner refuses the signature"; exit 1; }
+          { echo "== the app"; "$TOOLS/aapt2" dump badging "$OUT/built.apk" | grep -E '^(package|minSdk|sdkVersion|targetSdk|native-code|uses-permission)'; "$TOOLS/zipalign" -c -P 16 4 "$RUNNER_TEMP/app.apk" && echo "aligned"; } >> "$LOG" 2>&1
+          "$TOOLS/aapt2" dump packagename "$OUT/built.apk" | tail -1 > "$RUNNER_TEMP/package"
+          echo "signature accepted"
+
+      # The start of the phone is android-look.yml's: 1080x2410 at 420 dpi, navigation by gestures.
+      - name: Open it on a phone
+        run: |
+          set +e -uo pipefail
+          AVDMANAGER="$(find "$SDK/cmdline-tools" -type f -name avdmanager -perm -111 | sort | tail -1)"
+          AVD="$ANDROID_AVD_HOME/look.avd"
+          echo no | "$AVDMANAGER" create avd --force --name look --package "system-images;android-$API;google_apis;x86_64" --device pixel_6 --path "$AVD" >> "$LOG" 2>&1 || { echo "no phone could be made"; exit 1; }
+          sed -i -E '/^(hw\.lcd\.|skin\.|hw\.ramSize|hw\.cpu\.ncore|disk\.dataPartition\.size|hw\.keyboard)/d' "$AVD/config.ini"
+          printf '%s\n' hw.lcd.width=1080 hw.lcd.height=2410 hw.lcd.density=420 skin.name=1080x2410 skin.path=1080x2410 hw.ramSize=4096 hw.cpu.ncore=4 disk.dataPartition.size=6G hw.keyboard=no >> "$AVD/config.ini"
+          sudo chmod 666 /dev/kvm || true
+          nohup emulator -avd look -no-window -noaudio -no-boot-anim -no-snapshot -wipe-data -gpu swiftshader -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          PHONE=$!
+          ready=0
+          for _ in $(seq 1 150); do
+            [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && { ready=1; break; }
+            kill -0 "$PHONE" 2>/dev/null || break
+            sleep 2
+          done
+          tail -20 "$RUNNER_TEMP/emulator.log" >> "$LOG"
+          [ "$ready" = 1 ] || { echo "the phone did not start in $SECONDS s"; exit 1; }
+          adb shell input keyevent 82
+          adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural >> "$LOG" 2>&1
+          sleep 10
+          P="$(cat "$RUNNER_TEMP/package")"
+          open_it() { # <processor>: installs that processor's part of the file, opens the app and looks whether it is still there
+            adb uninstall "$P" > /dev/null 2>&1
+            adb logcat -c
+            adb install --abi "$1" "$RUNNER_TEMP/app.apk" >> "$LOG" 2>&1 || { echo "$1: not installed"; return 1; }
+            adb shell monkey -p "$P" -c android.intent.category.LAUNCHER 1 >> "$LOG" 2>&1
+            sleep "$2"
+            adb exec-out screencap -p > "$OUT/$1.png"
+            adb logcat -d -v time | grep -E 'ReactNativeJS|AndroidRuntime|FATAL|ANR in|DEBUG  ' | tail -200 > "$OUT/$1.log"
+            [ -n "$(adb shell pidof "$P" | tr -d '\r')" ] && ! grep -qE 'FATAL EXCEPTION|Fatal signal' "$OUT/$1.log" || { echo "$1: opened and closed"; return 1; }
+            echo "$1: open"
+          }
+          { echo "processors the phone takes: $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"; } | tee -a "$LOG"
+          open_it x86_64 20 | tee "$OUT/report.txt"; code=${PIPESTATUS[0]}
+          # A real phone's part, which the emulator can only translate. It says something when it opens and nothing when it does not.
+          open_it arm64-v8a 60 | sed 's/$/ (translated)/' | tee -a "$OUT/report.txt"
+          echo "after $SECONDS s"
+          exit "$code"
+
+      - name: Seal
+        if: ${{ !cancelled() }}
+        env:
+          RECIPIENT: ${{ inputs.recipient }}
+        run: cd src && node scripts/app-check.mjs --seal "$TARGET" "$RUNNER_TEMP/sealed.bin"
+
+      - name: Hand over
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sealed
+          path: ${{ runner.temp }}/sealed.bin
+          if-no-files-found: error
+          retention-days: 1
