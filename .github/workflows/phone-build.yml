@@ -1,10 +1,11 @@
 name: phone-build
-run-name: phone-build ${{ inputs.target }} ${{ inputs.ticket }}
+run-name: phone-build ${{ inputs.target }}${{ inputs.bundle && ' bundle' || '' }} ${{ inputs.ticket }}
 
 # Builds one app of the private source tree for a real Android phone and for the emulator's processor in one file, opens it on an
 # Android phone here, and hands it over. Signing for the real phone happens elsewhere: this runner has only a key it makes for itself.
 # This log is public: it says pass or fail and times, nothing else. The app, the pictures and every tool's output come back inside the
 # one artifact, which is encrypted for a key that only the person who started the run holds, and is deleted after a day.
+# With "bundle" it builds the file Google Play takes instead (every processor, no phone here); a second run without it opens the same source on a phone.
 
 on:
   workflow_dispatch:
@@ -21,6 +22,11 @@ on:
         description: "unique ticket of this run"
         required: true
         type: string
+      bundle:
+        description: "build the bundle for Google Play and open nothing"
+        required: false
+        default: false
+        type: boolean
       recipient:
         description: "public key (base64 DER) the artifact is encrypted for"
         required: true
@@ -41,6 +47,7 @@ jobs:
       TARGET: ${{ inputs.target }}
       COMMIT: ${{ inputs.source_commit }}
       API: "36"
+      BUNDLE: ${{ inputs.bundle }}
       EXPO_NO_TELEMETRY: "1"
     steps:
       - name: Fetch
@@ -95,23 +102,38 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           sudo apt-get -qq update > /dev/null 2>&1; sudo apt-get -qq install -y ccache > /dev/null 2>&1
           SDKMANAGER="$(find "$SDK/cmdline-tools" -type f -name sdkmanager -perm -111 | sort | tail -1)"
-          (yes | "$SDKMANAGER" --licenses > /dev/null 2>&1; "$SDKMANAGER" platform-tools emulator "system-images;android-$API;google_apis;x86_64" > "$RUNNER_TEMP/image.log" 2>&1) &
-          IMAGE=$!
+          if [ "$BUNDLE" = true ]; then IMAGE=; else
+            (yes | "$SDKMANAGER" --licenses > /dev/null 2>&1; "$SDKMANAGER" platform-tools emulator "system-images;android-$API;google_apis;x86_64" > "$RUNNER_TEMP/image.log" 2>&1) &
+            IMAGE=$!
+          fi
           cd "src/$TARGET"
           MAJOR="$(node -p '/(\d+)\./.exec(require("./package.json").dependencies.expo)[1]')"
           if [ "$MAJOR" -lt "$DEFAULT_JDK_MIN_EXPO_MAJOR" ]; then export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH"; fi
           npm ci --no-audit --no-fund >> "$LOG" 2>&1 || { echo "npm ci failed"; exit 1; }
           npx expo prebuild --platform android --no-install --clean >> "$LOG" 2>&1 || { echo "prebuild failed"; exit 1; }
-          (cd android && ./gradlew :app:assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a,x86_64) > "$OUT/build.log" 2>&1 || { echo "build failed after $SECONDS s"; exit 1; }
+          if [ "$BUNDLE" = true ]; then TASK=bundleRelease KINDS=armeabi-v7a,arm64-v8a,x86,x86_64; else TASK=assembleRelease KINDS=arm64-v8a,x86_64; fi
+          (cd android && ./gradlew ":app:$TASK" --no-daemon -PreactNativeArchitectures="$KINDS") > "$OUT/build.log" 2>&1 || { echo "build failed after $SECONDS s"; exit 1; }
           rm -f "$OUT/build.log"
-          cp android/app/build/outputs/apk/release/app-release.apk "$OUT/built.apk"
           echo "built after $SECONDS s"
+          if [ "$BUNDLE" = true ]; then cp android/app/build/outputs/bundle/release/app-release.aab "$OUT/built.aab"; exit 0; fi
+          cp android/app/build/outputs/apk/release/app-release.apk "$OUT/built.apk"
           wait "$IMAGE" || { tail -20 "$RUNNER_TEMP/image.log" >> "$LOG"; echo "no phone image"; exit 1; }
 
       # The signer is the one that signs for the real phone, here with a key made for this run; Google's own tool says whether it is right.
       - name: Sign for this run
         run: |
           set +e -uo pipefail
+          if [ "$BUNDLE" = true ]; then
+            node src/scripts/phone-build.mjs --sign-for-this-run "$OUT/built.aab" "$RUNNER_TEMP/app.aab" >> "$LOG" 2>&1 || { echo "not signed"; exit 1; }
+            jarsigner -verify "$RUNNER_TEMP/app.aab" > "$RUNNER_TEMP/jarsigner.log" 2>&1; { echo "== jarsigner"; tail -30 "$RUNNER_TEMP/jarsigner.log"; } >> "$LOG"
+            grep -q '^jar verified' "$RUNNER_TEMP/jarsigner.log" || { echo "jarsigner refuses the signature"; exit 1; }
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/bundletool.jar" https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
+            echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $RUNNER_TEMP/bundletool.jar" | sha256sum --check --status || { echo "another bundletool"; exit 1; }
+            java -jar "$RUNNER_TEMP/bundletool.jar" validate --bundle="$RUNNER_TEMP/app.aab" > "$RUNNER_TEMP/validate.log" 2>&1 || { tail -30 "$RUNNER_TEMP/validate.log" >> "$LOG"; echo "bundletool refuses the bundle"; exit 1; }
+            java -jar "$RUNNER_TEMP/bundletool.jar" dump manifest --bundle="$RUNNER_TEMP/app.aab" --module=base > "$OUT/manifest.xml" 2>> "$LOG"
+            { grep -oE 'package="[^"]+"|versionCode="[^"]+"|versionName="[^"]+"|(minSdk|targetSdk)Version="[^"]+"' "$OUT/manifest.xml"; grep -oE '<uses-permission[^>]*name="[^"]+"' "$OUT/manifest.xml" | sed 's/.*name=//'; } > "$OUT/report.txt"
+            echo "signature accepted"; exit 0
+          fi
           TOOLS="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
           node src/scripts/phone-build.mjs --sign-for-this-run "$OUT/built.apk" "$RUNNER_TEMP/app.apk" >> "$LOG" 2>&1 || { echo "not signed"; exit 1; }
           { echo "== apksigner"; "$TOOLS/apksigner" verify --verbose --print-certs "$RUNNER_TEMP/app.apk"; } >> "$LOG" 2>&1 || { echo "apksigner refuses the signature"; exit 1; }
@@ -121,6 +143,7 @@ jobs:
 
       # The start of the phone is android-look.yml's: 1080x2410 at 420 dpi, navigation by gestures.
       - name: Open it on a phone
+        if: ${{ !inputs.bundle }}
         run: |
           set +e -uo pipefail
           AVDMANAGER="$(find "$SDK/cmdline-tools" -type f -name avdmanager -perm -111 | sort | tail -1)"
@@ -163,7 +186,7 @@ jobs:
 
       # What the app has to say about itself on a phone, where it has such a check: how fast it is with years of data, for one.
       - name: The app's own check
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.bundle }}
         run: |
           set +e -uo pipefail
           [ -f "src/$TARGET/scripts/on-phone.mjs" ] || { echo "none"; exit 0; }
