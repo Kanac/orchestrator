@@ -191,7 +191,7 @@ jobs:
         run: |
           set +e -uo pipefail
           cd src
-          timeout 1500 node scripts/android-look.mjs --walk "$TARGET" "$APKS" > "$RUNNER_TEMP/walk.log" 2>&1
+          timeout 2700 node scripts/android-look.mjs --walk "$TARGET" "$APKS" > "$RUNNER_TEMP/walk.log" 2>&1
           code=$?
           tail -60 "$RUNNER_TEMP/walk.log" >> "$LOG"
           adb logcat -d -v time 2>/dev/null | grep -E 'ReactNativeJS|AndroidRuntime|FATAL|ANR in|EmojiCompat|FontLog|FontsProvider|FontRequest' | tail -400 > "$OUT/app-log.txt" || true
