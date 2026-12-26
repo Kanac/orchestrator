@@ -1,0 +1,216 @@
+name: android-look
+run-name: android-look ${{ inputs.target }} ${{ inputs.ticket }}
+
+# Starts an Android phone on a free runner, installs one app from the private source tree or from the store on it, and walks it.
+# This log is public: it says pass or fail and times, nothing else. Pictures, texts and every tool's output come back inside the one
+# artifact, which is encrypted for a key that only the person who started the run holds, and is deleted after a day.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "target"
+        required: true
+        type: string
+      source_commit:
+        description: "40-character source commit"
+        required: true
+        type: string
+      ticket:
+        description: "unique ticket of this run"
+        required: true
+        type: string
+      recipient:
+        description: "public key (base64 DER) the artifact is encrypted for"
+        required: true
+        type: string
+      from:
+        description: "store: what the store holds, no build; source: the commit, built here"
+        required: false
+        default: store
+        type: choice
+        options: [store, source]
+      version_code:
+        description: "store: version code; empty = the newest, live or in review"
+        required: false
+        default: ""
+        type: string
+      api:
+        description: "Android version of the phone, as the SDK names it"
+        required: false
+        default: "37.0"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  # Builds below this Expo major use the image's JDK 17 (see run.yml).
+  DEFAULT_JDK_MIN_EXPO_MAJOR: "58"
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      TARGET: ${{ inputs.target }}
+      COMMIT: ${{ inputs.source_commit }}
+      FROM: ${{ inputs.from }}
+      CODE: ${{ inputs.version_code }}
+      API: ${{ inputs.api }}
+      EXPO_NO_TELEMETRY: "1"
+    steps:
+      - name: Fetch
+        env:
+          TKN: ${{ secrets.SOURCE_PAT }}
+          REPO: ${{ secrets.SOURCE_REPO }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in ''|*[!A-Za-z0-9_-]*) echo "invalid target"; exit 1 ;; esac
+          case "$COMMIT" in *[!0-9a-f]*) echo "invalid commit"; exit 1 ;; esac
+          [ "${#COMMIT}" -eq 40 ] || { echo "invalid commit"; exit 1; }
+          case "$CODE" in *[!0-9]*) echo "invalid version code"; exit 1 ;; esac
+          case "$API" in ''|*[!0-9.]*) echo "invalid api"; exit 1 ;; esac
+          mkdir src && cd src && git init -q .
+          git remote add origin "https://x-access-token:${TKN}@github.com/${REPO}.git"
+          git sparse-checkout set --cone scripts config "$TARGET"
+          git fetch -q --depth 1 --filter=blob:none origin "$COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          git remote set-url origin https://github.invalid/source.git
+          OUT="$PWD/$TARGET/.scratch/android-look"
+          mkdir -p "$OUT"
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          { echo "OUT=$OUT"; echo "LOG=$OUT/runner.log"; echo "SDK=$SDK"; echo "ANDROID_SDK_ROOT=$SDK"; echo "LOOK_TOOLS=$RUNNER_TEMP/tools"
+            echo "APKS=$RUNNER_TEMP/apks"; echo "ANDROID_USER_HOME=$RUNNER_TEMP/android-user"; echo "ANDROID_AVD_HOME=$RUNNER_TEMP/android-user/avd"; } >> "$GITHUB_ENV"
+          { echo "$SDK/platform-tools"; echo "$SDK/emulator"; } >> "$GITHUB_PATH"
+
+      # Only public packages go into the cache (this repository's caches can be read by others): what Gradle and npm download, and
+      # compiled files of the native code of npm packages. Never the target's own build output.
+      - name: Cache of public packages
+        if: ${{ inputs.from == 'source' }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            ~/.npm
+            ~/.ccache
+          key: look-${{ hashFiles(format('src/{0}/package-lock.json', inputs.target)) }}
+          restore-keys: look-
+
+      - name: Phone image, tools and app
+        env:
+          PLAY: ${{ secrets.GOOGLE_PLAY_SA }}
+        run: |
+          set -uo pipefail
+          mkdir -p "$ANDROID_AVD_HOME" "$APKS" "$LOOK_TOOLS"
+          SDKMANAGER="$(find "$SDK/cmdline-tools" -type f -name sdkmanager -perm -111 | sort | tail -1)"
+          image() {
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" platform-tools emulator "system-images;android-$API;google_apis;x86_64"
+          }
+          tools() {
+            sudo apt-get -qq update && sudo apt-get -qq install -y ffmpeg fonts-dejavu-core $([ "$FROM" = source ] && echo ccache)
+            npm install --prefix "$LOOK_TOOLS" --no-audit --no-fund sharp@0.35.6
+          }
+          app() {
+            [ "$FROM" = store ] || return 0
+            mkdir -p src/credentials && printf '%s' "$PLAY" > src/credentials/google-play-service-account.json
+            node src/scripts/android-look.mjs --apks "$TARGET" "$APKS" --api "$API" ${CODE:+--version-code "$CODE"}
+            code=$?; rm -rf src/credentials; return "$code"
+          }
+          part() { local at=$SECONDS code=0; "$1" > "$RUNNER_TEMP/$1.log" 2>&1 || code=$?; echo "$1: $([ "$code" = 0 ] && echo ready || echo failed) after $((SECONDS - at)) s"; return "$code"; }
+          bad=0; pids=()
+          for p in image tools app; do part "$p" & pids+=($!); done
+          for p in "${pids[@]}"; do wait "$p" || bad=1; done
+          for p in image tools app; do { echo "== $p"; tr '\r' '\n' < "$RUNNER_TEMP/$p.log" | grep -v '%' | tail -40; } >> "$LOG"; done
+          exit "$bad"
+
+      - name: Build
+        if: ${{ inputs.from == 'source' }}
+        env:
+          GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=2g -Dorg.gradle.workers.max=4 -Dorg.gradle.daemon=false
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CCACHE_DIR: /home/runner/.ccache
+          CCACHE_MAXSIZE: 1500M
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "1"
+          CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+        run: |
+          set -uo pipefail
+          cd "src/$TARGET"
+          MAJOR="$(node -p '/(\d+)\./.exec(require("./package.json").dependencies.expo)[1]')"
+          if [ "$MAJOR" -lt "$DEFAULT_JDK_MIN_EXPO_MAJOR" ]; then export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH"; fi
+          npm ci --no-audit --no-fund >> "$LOG" 2>&1 || { echo "npm ci failed"; exit 1; }
+          echo "packages after $SECONDS s"
+          npx expo prebuild --platform android --no-install --clean >> "$LOG" 2>&1 || { echo "prebuild failed"; exit 1; }
+          (cd android && ./gradlew :app:assembleRelease --no-daemon -PreactNativeArchitectures=x86_64) > "$OUT/build.log" 2>&1 || { echo "build failed after $SECONDS s"; exit 1; }
+          cp android/app/build/outputs/apk/release/app-release.apk "$APKS/base.apk"
+          rm -f "$OUT/build.log"
+          ccache -s >> "$LOG" 2>&1 || true
+          echo "built after $SECONDS s"
+
+      # The start of the phone is native-acceptance.yml's. The screen is the owner's phone: 1080x2410 at 420 dpi, navigation by
+      # gestures, a camera hole in the bar at the top, animations as they come.
+      - name: Start the phone
+        run: |
+          set -uo pipefail
+          AVDMANAGER="$(find "$SDK/cmdline-tools" -type f -name avdmanager -perm -111 | sort | tail -1)"
+          AVD="$ANDROID_AVD_HOME/look.avd"
+          echo no | "$AVDMANAGER" create avd --force --name look --package "system-images;android-$API;google_apis;x86_64" --device pixel_6 --path "$AVD" >> "$LOG" 2>&1 || { echo "no phone could be made"; exit 1; }
+          sed -i -E '/^(hw\.lcd\.|skin\.|hw\.ramSize|hw\.cpu\.ncore|disk\.dataPartition\.size|hw\.keyboard)/d' "$AVD/config.ini"
+          printf '%s\n' hw.lcd.width=1080 hw.lcd.height=2410 hw.lcd.density=420 skin.name=1080x2410 skin.path=1080x2410 hw.ramSize=4096 hw.cpu.ncore=4 disk.dataPartition.size=6G hw.keyboard=no >> "$AVD/config.ini"
+          sudo chmod 666 /dev/kvm || true
+          nohup emulator -avd look -no-window -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-front emulated -camera-back emulated -gpu swiftshader -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          PHONE=$!
+          ready=0
+          for _ in $(seq 1 150); do
+            [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && { ready=1; break; }
+            kill -0 "$PHONE" 2>/dev/null || break
+            sleep 2
+          done
+          tail -40 "$RUNNER_TEMP/emulator.log" >> "$LOG"
+          [ "$ready" = 1 ] || { echo "the phone did not start in $SECONDS s"; exit 1; }
+          set_up() {
+            adb shell input keyevent 82
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            adb shell settings put secure immersive_mode_confirmations confirmed
+            adb shell settings put system screen_off_timeout 1800000
+            adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural
+            adb shell cmd overlay enable-exclusive --category com.android.internal.display.cutout.emulation.hole
+            adb shell wm size 1080x2410
+            adb shell wm density 420
+            sleep 5
+            adb shell wm size; adb shell wm density
+            adb shell cmd overlay list | grep -iE 'cutout|navbar|emulation'
+            adb shell dumpsys window | grep InsetsSource | sort -u
+          }
+          set_up >> "$LOG" 2>&1
+          echo "phone ready after $SECONDS s"
+
+      - name: Look
+        run: |
+          set -uo pipefail
+          cd src
+          timeout 1500 node scripts/android-look.mjs --walk "$TARGET" "$APKS" > "$RUNNER_TEMP/walk.log" 2>&1
+          code=$?
+          tail -60 "$RUNNER_TEMP/walk.log" >> "$LOG"
+          adb logcat -d -v time 2>/dev/null | grep -E 'ReactNativeJS|AndroidRuntime|FATAL|ANR in' | tail -200 > "$OUT/app-log.txt" || true
+          echo "$([ "$code" = 0 ] && echo done || echo failed) after $SECONDS s"
+          exit "$code"
+
+      - name: Seal
+        if: ${{ !cancelled() }}
+        env:
+          RECIPIENT: ${{ inputs.recipient }}
+        run: cd src && node scripts/app-check.mjs --seal "$TARGET" "$RUNNER_TEMP/sealed.bin"
+
+      - name: Hand over
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sealed
+          path: ${{ runner.temp }}/sealed.bin
+          if-no-files-found: error
+          retention-days: 1
