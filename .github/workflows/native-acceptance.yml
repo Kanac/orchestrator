@@ -32,7 +32,7 @@ on:
         options: ["34", "35", "36"]
 
 concurrency:
-  group: native-acceptance-${{ inputs.target }}-${{ inputs.platform }}
+  group: native-acceptance-${{ inputs.target }}-${{ inputs.platform }}-${{ inputs.android_api }}
   cancel-in-progress: false
 
 permissions:
@@ -555,7 +555,11 @@ jobs:
             adb shell mkdir -p /sdcard/Pictures /sdcard/Download
             adb push "$FIXTURE" /sdcard/Pictures/native-acceptance-source.png
             adb push "$FIXTURE" /sdcard/Download/native-acceptance-source.png
+            # A file that is no picture is there under its own name as well: with only the .png, the recent files of Android 16 were empty (2026-12-26).
+            case "$FIXTURE" in *.png|*.jpg|*.jpeg|*.webp|*.heic) ;; *) adb push "$FIXTURE" "/sdcard/Download/$(basename "$FIXTURE")" ;; esac
             adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/native-acceptance-source.png
+            # The broadcast does nothing on newer phones; this asks the store of files itself to look.
+            adb shell content call --uri content://media --method scan_volume --arg external_primary || true
           fi
           echo "DEVICE_ID=$(adb get-serialno)" >> "$GITHUB_ENV"
           echo "android_api=$(adb shell getprop ro.build.version.sdk | tr -d '\r')"
