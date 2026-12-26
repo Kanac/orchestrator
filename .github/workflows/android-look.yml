@@ -161,8 +161,7 @@ jobs:
           ccache -s >> "$LOG" 2>&1 || true
           echo "built after $SECONDS s"
 
-      # The start of the phone is native-acceptance.yml's. The screen is the owner's phone: 1080x2410 at 420 dpi, navigation by
-      # gestures, a camera hole in the bar at the top, animations as they come.
+      # The start of the phone is native-acceptance.yml's. The screen is 1080x2410 at 420 dpi; the walk sets the rest of the phone.
       - name: Start the phone
         run: |
           set +e -uo pipefail
@@ -172,7 +171,7 @@ jobs:
           sed -i -E '/^(hw\.lcd\.|skin\.|hw\.ramSize|hw\.cpu\.ncore|disk\.dataPartition\.size|hw\.keyboard)/d' "$AVD/config.ini"
           printf '%s\n' hw.lcd.width=1080 hw.lcd.height=2410 hw.lcd.density=420 skin.name=1080x2410 skin.path=1080x2410 hw.ramSize=4096 hw.cpu.ncore=4 disk.dataPartition.size=6G hw.keyboard=no >> "$AVD/config.ini"
           sudo chmod 666 /dev/kvm || true
-          nohup emulator -avd look -no-window -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-front emulated -camera-back emulated -gpu swiftshader -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          nohup emulator -avd look -no-window -noaudio -no-boot-anim -no-snapshot -wipe-data -change-locale en-CA -camera-front emulated -camera-back emulated -gpu swiftshader -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
           PHONE=$!
           ready=0
           for _ in $(seq 1 150); do
@@ -182,21 +181,6 @@ jobs:
           done
           tail -40 "$RUNNER_TEMP/emulator.log" >> "$LOG"
           [ "$ready" = 1 ] || { echo "the phone did not start in $SECONDS s"; exit 1; }
-          set_up() {
-            adb shell input keyevent 82
-            adb shell settings put secure show_ime_with_hard_keyboard 1
-            adb shell settings put secure immersive_mode_confirmations confirmed
-            adb shell settings put system screen_off_timeout 1800000
-            adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural
-            adb shell cmd overlay enable-exclusive --category com.android.internal.display.cutout.emulation.hole
-            adb shell wm size 1080x2410
-            adb shell wm density 420
-            sleep 5
-            adb shell wm size; adb shell wm density
-            adb shell cmd overlay list | grep -iE 'cutout|navbar|emulation'
-            adb shell dumpsys window | grep InsetsSource | sort -u
-          }
-          set_up >> "$LOG" 2>&1
           echo "phone ready after $SECONDS s"
 
       - name: Look
