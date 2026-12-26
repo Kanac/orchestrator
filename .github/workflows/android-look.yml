@@ -147,6 +147,7 @@ jobs:
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_NOHASHDIR: "1"
           CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+          REVENUECAT_ANDROID_KEY: goog_look
         run: |
           set +e -uo pipefail
           cd "src/$TARGET"
@@ -154,6 +155,8 @@ jobs:
           if [ "$MAJOR" -lt "$DEFAULT_JDK_MIN_EXPO_MAJOR" ]; then export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH"; fi
           npm ci --no-audit --no-fund >> "$LOG" 2>&1 || { echo "npm ci failed"; exit 1; }
           echo "packages after $SECONDS s"
+          # The prices of the store file on the purchase page: only in this build, whose packages are thrown away with the runner.
+          node ../scripts/lib/android-look/prices.mjs . >> "$LOG" 2>&1 || echo "no prices in this build"
           npx expo prebuild --platform android --no-install --clean >> "$LOG" 2>&1 || { echo "prebuild failed"; exit 1; }
           (cd android && ./gradlew :app:assembleRelease --no-daemon -PreactNativeArchitectures=x86_64) > "$OUT/build.log" 2>&1 || { echo "build failed after $SECONDS s"; exit 1; }
           cp android/app/build/outputs/apk/release/app-release.apk "$APKS/base.apk"
