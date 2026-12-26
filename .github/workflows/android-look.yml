@@ -40,6 +40,16 @@ on:
         required: false
         default: "37.0"
         type: string
+      phone:
+        description: "settings of the phone for the whole walk, such as font_scale=1.15 bold=1"
+        required: false
+        default: ""
+        type: string
+      screens:
+        description: "how many screens at most; empty = 45"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -192,13 +202,15 @@ jobs:
       - name: Look
         env:
           LOOK_RAW: "1"
+          LOOK_PHONE: ${{ inputs.phone }}
+          LOOK_SCREENS: ${{ inputs.screens }}
         run: |
           set +e -uo pipefail
           cd src
           timeout 1500 node scripts/android-look.mjs --walk "$TARGET" "$APKS" > "$RUNNER_TEMP/walk.log" 2>&1
           code=$?
           tail -60 "$RUNNER_TEMP/walk.log" >> "$LOG"
-          adb logcat -d -v time 2>/dev/null | grep -E 'ReactNativeJS|AndroidRuntime|FATAL|ANR in' | tail -200 > "$OUT/app-log.txt" || true
+          adb logcat -d -v time 2>/dev/null | grep -E 'ReactNativeJS|AndroidRuntime|FATAL|ANR in|EmojiCompat|FontLog|FontsProvider|FontRequest' | tail -400 > "$OUT/app-log.txt" || true
           echo "$([ "$code" = 0 ] && echo done || echo failed) after $SECONDS s"
           exit "$code"
 
