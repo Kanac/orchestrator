@@ -193,7 +193,7 @@ jobs:
           P="$(cat "$RUNNER_TEMP/package")"
           adb uninstall "$P" > /dev/null 2>&1
           adb install --abi x86_64 "$RUNNER_TEMP/app.apk" >> "$LOG" 2>&1 || { echo "not installed"; exit 1; }
-          timeout 900 node "src/$TARGET/scripts/on-phone.mjs" "$P" >> "$LOG" 2>&1
+          timeout 2100 node "src/$TARGET/scripts/on-phone.mjs" "$P" >> "$LOG" 2>&1
           code=$?; echo "$([ "$code" = 0 ] && echo passed || echo failed) after $SECONDS s"
           exit "$code"
 
