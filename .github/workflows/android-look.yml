@@ -174,7 +174,14 @@ jobs:
           sed -i -E '/^(hw\.lcd\.|skin\.|hw\.ramSize|hw\.cpu\.ncore|disk\.dataPartition\.size|hw\.keyboard)/d' "$AVD/config.ini"
           printf '%s\n' hw.lcd.width=1080 hw.lcd.height=2410 hw.lcd.density=420 skin.name=1080x2410 skin.path=1080x2410 hw.ramSize=4096 hw.cpu.ncore=4 disk.dataPartition.size=6G hw.keyboard=no >> "$AVD/config.ini"
           sudo chmod 666 /dev/kvm || true
-          nohup emulator -avd look -no-window -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-front emulated -camera-back emulated -gpu swiftshader -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          # An app that reads what its camera sees brings a film of it: scripts/android-look-camera.mjs <out.mp4>.
+          EYE=emulated
+          if [ -f "src/$TARGET/scripts/android-look-camera.mjs" ] && [ -d "src/$TARGET/node_modules" ]; then
+            if ! emulator -help-camera-back 2>&1 | grep -q 'videofile'; then echo "this emulator takes no film" | tee -a "$LOG"
+            elif (cd "src/$TARGET" && node scripts/android-look-camera.mjs "$RUNNER_TEMP/camera.mp4") >> "$LOG" 2>&1; then EYE="videofile:$RUNNER_TEMP/camera.mp4"; echo "the camera shows the app's film"
+            else echo "the film for the camera was not made"; fi
+          fi
+          nohup emulator -avd look -no-window -noaudio -no-boot-anim -no-snapshot -wipe-data -camera-front emulated -camera-back "$EYE" -gpu swiftshader -accel on > "$RUNNER_TEMP/emulator.log" 2>&1 &
           PHONE=$!
           ready=0
           for _ in $(seq 1 150); do
